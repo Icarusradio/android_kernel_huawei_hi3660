@@ -1597,6 +1597,16 @@ void spoof_hash(char *my_pkname, unsigned char *hash_buf)
 
 	if (!strncmp(my_pkname, "/vendor/bin/hw/android.hardware.drm@1.1-service.widevine", 56))
 		memcpy(hash_buf, widevine_hash, MAX_SHA_256_SZ);
+
+	/* CMR-AL09 widevine HAL original path (stock EMUI 9.1 rc uses preavs). */
+	if (!strncmp(my_pkname, "/vendor/preavs/bin/hw/android.hardware.drm@1.1-service.widevine", 63)) {
+		tloge("spoof_hash: preavs widevine pkg_name=%s -> widevine_hash\n", my_pkname);
+		memcpy(hash_buf, widevine_hash, MAX_SHA_256_SZ);
+	}
+
+	if (strstr(my_pkname, "drm@1.1-service.widevine"))
+		tloge("spoof_hash: widevine pkg_name=%s (done, first hash byte=0x%02X)\n",
+		      my_pkname, hash_buf[0]);
 }
 
 int TC_NS_OpenSession(TC_NS_DEV_File *dev_file, TC_NS_ClientContext *context)
