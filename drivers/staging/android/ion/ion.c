@@ -585,6 +585,31 @@ struct ion_handle *__ion_alloc(struct ion_client *client, size_t len,
 	if (heap_id_mask & 0x1 << ION_IRIS_HEAP_ID)
 		heap_id_mask |= 0x1 << ION_IRIS_DAEMON_HEAP_ID;
 
+	/*
+	 * heap_sec_drm (ION_DRM_HEAP_ID) is a single-flag seccm heap: the
+	 * first allocation fixes whether its CMA pool is secure or not, and
+	 * later allocations with the other flag are rejected with
+	 * "seccm_heap->flag is not same".  AOSP media components request
+	 * DRM buffers from this heap without ION_FLAG_SECURE_BUFFER during
+	 * boot, which permanently claims the pool as non-secure and makes the
+	 * Widevine L1 secure buffer allocation fail (falls back to L3).
+	 * Route non-secure requests to the dedicated unsecure DRM heap
+	 * (heap_unsec_drm) instead so the secure heap stays available for
+	 * TEE-backed secure buffers.
+	 */
+	if (!(flags & ION_FLAG_SECURE_BUFFER) &&
+	    (heap_id_mask & (0x1 << ION_DRM_HEAP_ID))) {
+		static int redirect_log_count;
+
+		if (redirect_log_count < 5) {
+			pr_info("%s: non-secure DRM pid %d (%s) -> unsec DRM heap\n",
+				__func__, current->pid, current->comm);
+			redirect_log_count++;
+		}
+		heap_id_mask &= ~(0x1 << ION_DRM_HEAP_ID);
+		heap_id_mask |= 0x1 << ION_MISC_HEAP_ID;
+	}
+
 	plist_for_each_entry(heap, &dev->heaps, node) {
 		/* if the caller didn't specify this heap id */
 
