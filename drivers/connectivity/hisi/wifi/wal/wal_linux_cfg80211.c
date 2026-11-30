@@ -4673,7 +4673,10 @@ OAL_STATIC oal_wireless_dev_stru * wal_cfg80211_add_virtual_intf(oal_wiphy_stru 
             OAM_ERROR_LOG1(0, OAM_SF_CFG, "{wal_cfg80211_add_virtual_intf::Unsupported interface type[%d]!}\r\n", en_type);
             return ERR_PTR(-EINVAL);
         case NL80211_IFTYPE_P2P_DEVICE:
-#if defined(_PRE_PRODUCT_ID_HI110X_HOST)
+#if defined(_PRE_PRODUCT_ID_HI110X_HOST) && (_PRE_PRODUCT_ID == _PRE_PRODUCT_ID_HI1102_HOST)
+            /* p2p0 is already registered, so it cannot be returned as a new standalone wdev. */
+            return ERR_PTR(-EOPNOTSUPP);
+#elif defined(_PRE_PRODUCT_ID_HI110X_HOST)
             pst_net_dev       = pst_mac_device->st_p2p_info.pst_p2p_net_device;
             pst_wdev          = pst_net_dev->ieee80211_ptr;
 #else
