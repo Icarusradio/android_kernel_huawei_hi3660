@@ -118,19 +118,38 @@ static unsigned int sz2order(size_t size)
 	return ret;
 }
 
+static u64 seccm_count_bits(u64 v)
+{
+	u64 ret = 0;
+
+	while (v) {
+		v &= (v - 1);
+		ret++;
+	}
+	return ret;
+}
+
+/*
+ * Allocate CMA backing memory in per-bit-size (16MB) granularity instead of
+ * per-alloc-size (64MB).  The seccm pool is created lazily on the first
+ * secure DRM allocation; requiring 64MB contiguous CMA at that point is
+ * fragile on a fully booted Android userspace (fragmentation / CMA pressure),
+ * which made OEMCrypto L1 initialization fail with -ENOMEM.  Walking the
+ * watermark in per-bit chunks needs only one 16MB contiguous block per step.
+ */
 static int seccm_create_pool(
 	struct ion_seccm_heap *seccm_heap,
 	unsigned long flag)
 {
 	u64 nr;
-	u64 shift, start;
+	u64 start;
 	struct page *pg;
 	DRM_SEC_CFG sec_cfg;
 	u64 cma_base;
 	u64 cma_size;
 	u64 water_mark = seccm_heap->water_mark;
-	u64 per_alloc_sz = seccm_heap->per_alloc_sz;
-	size_t alloc_count = 1UL << sz2order(per_alloc_sz);
+	u64 chunk_sz = seccm_heap->per_bit_sz;
+	size_t chunk_count = 1UL << sz2order(chunk_sz);
 	u64 per_bit_sz = seccm_heap->per_bit_sz;
 	u64 saddr = seccm_heap->align_saddr;
 	unsigned long virt;
@@ -171,37 +190,37 @@ static int seccm_create_pool(
 	 */
 	ion_clean_dma_camera_cma();
 
-	nr = water_mark / per_alloc_sz;
+	nr = water_mark / chunk_sz;
 	while (nr) {
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0))
-		pg = cma_alloc(seccm_heap->cma, alloc_count,
+		pg = cma_alloc(seccm_heap->cma, chunk_count,
 			       sz2order(per_bit_sz));
 #else
-		pg = cma_alloc(seccm_heap->cma, alloc_count,
-				   sz2order(per_bit_sz),
-				   GFP_KERNEL);
+		pg = cma_alloc(seccm_heap->cma, chunk_count,
+			       sz2order(per_bit_sz), GFP_KERNEL);
 #endif
-		if (!pg)
+		if (!pg) {
+			pr_err("seccm: cma_alloc chunk=%lluMB failed, bitmap=0x%llx\n",
+			       chunk_sz >> 20, seccm_heap->bitmap);
 			break;
+		}
+		if (seccm_heap->flag & ION_FLAG_SECURE_BUFFER)
+			pr_info("seccm: cma_alloc chunk=%lluMB ok phys=0x%llx bitmap=0x%llx\n",
+				chunk_sz >> 20, (u64)page_to_phys(pg),
+				seccm_heap->bitmap);
 
 #ifdef CONFIG_HISI_KERNELDUMP
 		tmp_page = pg;
-		for (k = 0;
-			k < (int)(1L << sz2order(per_alloc_sz));
-			k++) {
+		for (k = 0; k < (int)(1L << sz2order(per_bit_sz)); k++) {
 			SetPageMemDump(tmp_page);
 			tmp_page++;
 		}
 #endif
 
 		start = (page_to_phys(pg) - saddr) / per_bit_sz;
-		for (shift = start;
-		     shift < start + per_alloc_sz / per_bit_sz;
-		     shift++)
-			seccm_heap->bitmap |= (1ULL << shift);
+		seccm_heap->bitmap |= (1ULL << start);
 
-		gen_pool_free(seccm_heap->pool, page_to_phys(pg),
-			      per_alloc_sz);
+		gen_pool_free(seccm_heap->pool, page_to_phys(pg), chunk_sz);
 
 		if (seccm_heap->flag & ION_FLAG_SECURE_BUFFER) {
 			ion_flush_all_cpus_caches();
@@ -209,23 +228,22 @@ static int seccm_create_pool(
 			virt = (unsigned long)__va(page_to_phys(pg)); /*lint !e648*/
 			change_secpage_range(page_to_phys(pg),
 					    virt,
-					    per_alloc_sz,
+					    chunk_sz,
 					    __pgprot(DEVICE_MEMORY));
 
 			flush_tlb_all();
-			sec_cfg.sub_rgn_size = 0;
 			sec_cfg.start_addr = seccm_heap->align_saddr;
 			sec_cfg.sub_rgn_size = per_bit_sz;
 			sec_cfg.bit_map = seccm_heap->bitmap;
 			sec_cfg.sec_port = seccm_heap->attr;
 			hisi_sec_ddr_set(&sec_cfg, (int)seccm_heap->protect_id); /*lint !e64*/
 		} else
-			memset(page_address(pg), 0x0, per_alloc_sz); /* unsafe_function_ignore: memset  */
+			memset(page_address(pg), 0x0, chunk_sz); /* unsafe_function_ignore: memset  */
 		nr--;
 	}
 
 	ion_sec_dbg("out %s %llu MB memory bitmap 0x%llx\n", __func__,
-		    (water_mark - nr * per_alloc_sz) / SZ_1M,
+		    (water_mark - nr * chunk_sz) / SZ_1M,
 		    seccm_heap->bitmap);
 
 	return 0;
@@ -234,13 +252,15 @@ static int seccm_create_pool(
 static void seccm_add_pool(struct ion_seccm_heap *seccm_heap)
 {
 	u64 nr;
-	u64 shift, start;
+	u64 start;
 	struct page *pg;
 	DRM_SEC_CFG sec_cfg;
 	u64 water_mark = seccm_heap->water_mark;
-	u64 per_alloc_sz = seccm_heap->per_alloc_sz;
+	u64 chunk_sz = seccm_heap->per_bit_sz;
+	size_t chunk_count = 1UL << sz2order(chunk_sz);
 	u64 per_bit_sz = seccm_heap->per_bit_sz;
 	u64 saddr = seccm_heap->align_saddr;
+	u64 cur_bits = seccm_count_bits(seccm_heap->bitmap);
 	unsigned long virt;
 #ifdef CONFIG_HISI_KERNELDUMP
 	int k;
@@ -249,35 +269,40 @@ static void seccm_add_pool(struct ion_seccm_heap *seccm_heap)
 
 	ion_sec_dbg("into %s bitmap 0x%llx\n", __func__, seccm_heap->bitmap);
 
-	nr = water_mark / per_alloc_sz;
+	if (!seccm_heap->pool || cur_bits * per_bit_sz >= water_mark)
+		return;
+
+	nr = (water_mark - cur_bits * per_bit_sz) / chunk_sz;
 	while (nr) {
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0))
-		pg = cma_alloc(seccm_heap->cma,
-			       (size_t)(1UL << sz2order(per_alloc_sz)),
+		pg = cma_alloc(seccm_heap->cma, chunk_count,
 			       sz2order(per_bit_sz));
 #else
-		pg = cma_alloc(seccm_heap->cma,
-			       (size_t)(1UL << sz2order(per_alloc_sz)),
+		pg = cma_alloc(seccm_heap->cma, chunk_count,
 			       sz2order(per_bit_sz), GFP_KERNEL);
 #endif
-		if (!pg)
+		if (!pg) {
+			pr_err("seccm: add_pool cma_alloc chunk=%lluMB failed, bitmap=0x%llx\n",
+			       chunk_sz >> 20, seccm_heap->bitmap);
 			break;
+		}
+		if (seccm_heap->flag & ION_FLAG_SECURE_BUFFER)
+			pr_info("seccm: add_pool cma_alloc chunk=%lluMB ok phys=0x%llx bitmap=0x%llx\n",
+				chunk_sz >> 20, (u64)page_to_phys(pg),
+				seccm_heap->bitmap);
 
 #ifdef CONFIG_HISI_KERNELDUMP
 		tmp_page = pg;
-		for (k = 0; k < (int)(1 << sz2order(per_alloc_sz)); k++) {
+		for (k = 0; k < (int)(1L << sz2order(per_bit_sz)); k++) {
 			SetPageMemDump(tmp_page);
 			tmp_page++;
 		}
 #endif
 
 		start = (page_to_phys(pg) - saddr) / per_bit_sz;
-		for (shift = start;
-		     shift < start + per_alloc_sz / per_bit_sz;
-		     shift++)
-			seccm_heap->bitmap |= (1ULL << shift);
+		seccm_heap->bitmap |= (1ULL << start);
 
-		gen_pool_free(seccm_heap->pool, page_to_phys(pg), per_alloc_sz);
+		gen_pool_free(seccm_heap->pool, page_to_phys(pg), chunk_sz);
 
 		if (seccm_heap->flag & ION_FLAG_SECURE_BUFFER) {
 			ion_flush_all_cpus_caches();
@@ -285,7 +310,7 @@ static void seccm_add_pool(struct ion_seccm_heap *seccm_heap)
 			virt = (unsigned long)__va(page_to_phys(pg)); /*lint !e648*/
 			change_secpage_range(page_to_phys(pg),
 					    virt,
-					    per_alloc_sz,
+					    chunk_sz,
 					    __pgprot(DEVICE_MEMORY));
 
 			flush_tlb_all();
@@ -295,12 +320,12 @@ static void seccm_add_pool(struct ion_seccm_heap *seccm_heap)
 			sec_cfg.sec_port = seccm_heap->attr;
 			hisi_sec_ddr_set(&sec_cfg, (int)seccm_heap->protect_id); /*lint !e64*/
 		} else
-			memset(page_address(pg), 0x0, per_alloc_sz); /* unsafe_function_ignore: memset  */
+			memset(page_address(pg), 0x0, chunk_sz); /* unsafe_function_ignore: memset  */
 		nr--; /*lint !e574*/
 	}
 
 	ion_sec_dbg("out %s %llu MB memory bitmap 0x%llx\n", __func__,
-		    (water_mark - nr * per_alloc_sz) / SZ_1M,
+		    (water_mark - nr * chunk_sz) / SZ_1M,
 		    seccm_heap->bitmap);
 }
 
