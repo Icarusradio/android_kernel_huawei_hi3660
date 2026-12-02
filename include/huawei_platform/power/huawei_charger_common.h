@@ -25,6 +25,7 @@ int charge_check_charger_plugged(void);
 int charge_check_input_dpm_state(void);
 int get_charger_vbus_vol(void);
 int get_charge_current_max(void);
+int charge_get_fcp_input_limits(unsigned int *voltage_mv, int *current_ma);
 int get_charger_ibus_curr(void);
 
 #endif

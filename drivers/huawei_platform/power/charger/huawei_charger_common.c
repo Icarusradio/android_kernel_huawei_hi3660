@@ -175,6 +175,27 @@ enum huawei_usb_charger_type charge_get_charger_type(void)
 	return g_extra_ops->get_charger_type();
 }
 
+static bool is_fcp_charging(void)
+{
+	return charge_get_charger_type() == CHARGER_TYPE_FCP &&
+	       fcp_get_stage_status() == FCP_STAGE_SUCESS;
+}
+
+int charge_get_fcp_input_limits(unsigned int *voltage_mv, int *current_ma)
+{
+	int ret;
+
+	if (!g_ops || !g_ops->get_fcp_input_limits || !is_fcp_charging())
+		return -ENODATA;
+
+	ret = g_ops->get_fcp_input_limits(voltage_mv, current_ma);
+	if (ret)
+		return ret;
+
+	/* The adapter can reset or disconnect during the chip reads. */
+	return is_fcp_charging() ? 0 : -ENODATA;
+}
+
 /**********************************************************
 *  Function:       charge_set_charge_state
 *  Description:    set charge stop or enable

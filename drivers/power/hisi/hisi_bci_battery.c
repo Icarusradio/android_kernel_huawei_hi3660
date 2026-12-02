@@ -73,6 +73,7 @@
 #endif
 
 #define WINDOW_LEN                   (10)
+#define MILLI_TO_MICRO    (1000)
 #define CAPACITY_DEC_WINDOW_LEN                   (20)
 struct batt_dsm {
 	int error_no;
@@ -200,6 +201,10 @@ static enum power_supply_property hisi_usb_props[] = {
 static enum power_supply_property hisi_ac_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_HEALTH,
+#ifdef CONFIG_HUAWEI_CHARGER
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+#endif
 };
 
 static enum power_supply_property hisi_wireless_props[] = {
@@ -1290,6 +1295,10 @@ static int hisi_ac_get_property(struct power_supply *psy,
 				union power_supply_propval *val)
 {
 	struct hisi_bci_device_info *di = g_hisi_bci_dev;
+#ifdef CONFIG_HUAWEI_CHARGER
+	unsigned int voltage_mv = 0;
+	int current_ma = 0;
+#endif
 
 	if (!di) {
 		bci_info("NULL point in [%s]\n", __func__);
@@ -1306,6 +1315,20 @@ static int hisi_ac_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = di->power_supply_status;
 		break;
+#ifdef CONFIG_HUAWEI_CHARGER
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = 0;
+		if (READ_ONCE(di->ac_online) &&
+		    !charge_get_fcp_input_limits(&voltage_mv, &current_ma) &&
+		    READ_ONCE(di->ac_online)) {
+			if (psp == POWER_SUPPLY_PROP_VOLTAGE_MAX)
+				val->intval = voltage_mv * MILLI_TO_MICRO;
+			else
+				val->intval = current_ma * MILLI_TO_MICRO;
+		}
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
@@ -1337,7 +1360,6 @@ static int hisi_wireless_get_property(struct power_supply *psy,
 }
 
 
-#define MILLI_TO_MICRO    (1000)
 static int hisi_usb_get_property(struct power_supply *psy,
 				 enum power_supply_property psp,
 				 union power_supply_propval *val)

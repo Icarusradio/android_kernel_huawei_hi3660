@@ -499,6 +499,7 @@ struct charge_device_ops {
 	int (*get_iin_set)(void);
 	int (*set_boost_voltage)(int voltage);
 	int (*get_dieid)(char *dieid, unsigned int len);
+	int (*get_fcp_input_limits)(unsigned int *voltage_mv, int *current_ma);
 };
 struct water_detect_ops {
 	int (*is_water_intrused)(void);

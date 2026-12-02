@@ -1116,19 +1116,11 @@ static int hi6523_set_input_current(int cin_limit)
 				 CHG_ILIMIT_SHIFT, Iin_limit);
 }
 
-/**********************************************************
-*  Function:       hi6523_get_input_current
-*  Description:    get the input current limit
-*  Parameters:  NULL
-*  return value:  ilimit mA
-**********************************************************/
-
-static int hi6523_get_input_current(void)
+/* Decode CHG_ILIMIT to mA. Reserved encodings report no known limit. */
+static int hi6523_decode_input_current(u8 reg)
 {
 	int ret = 0;
-	u8 reg = 0;
-	hi6523_read_mask(CHG_INPUT_SOURCE_REG, CHG_ILIMIT_MSK, CHG_ILIMIT_SHIFT,
-			 &reg);
+
 	switch (reg) {
 	case 0:
 		ret = 100;
@@ -1215,6 +1207,49 @@ static int hi6523_get_input_current(void)
 		break;
 	}
 	return ret;
+}
+
+static int hi6523_get_input_current(void)
+{
+	u8 reg = 0;
+
+	hi6523_read_mask(CHG_INPUT_SOURCE_REG, CHG_ILIMIT_MSK,
+			 CHG_ILIMIT_SHIFT, &reg);
+	return hi6523_decode_input_current(reg);
+}
+
+static int hi6523_get_fcp_input_limits(unsigned int *voltage_mv,
+				       int *current_ma)
+{
+	int ret;
+	unsigned int vbus_mv = 0;
+	u8 reg = 0;
+	int input_current_ma;
+
+	ret = hi6523_get_vbus_mv(&vbus_mv);
+	if (ret)
+		return ret;
+
+	/*
+	 * This FCP path negotiates at most 9 V. Exclude 5 V fallback and
+	 * readings above the chip's tolerance for the negotiated 9 V mode.
+	 */
+	if (vbus_mv < VBUS_VOLTAGE_7000_MV ||
+	    vbus_mv > FCP_ADAPTER_9V + FCP_ADAPTER_VOL_CHECK_ERROR)
+		return -ENODATA;
+
+	ret = hi6523_read_mask(CHG_INPUT_SOURCE_REG, CHG_ILIMIT_MSK,
+			       CHG_ILIMIT_SHIFT, &reg);
+	if (ret)
+		return ret;
+
+	input_current_ma = hi6523_decode_input_current(reg);
+	if (input_current_ma <= 0)
+		return -ENODATA;
+
+	*voltage_mv = FCP_ADAPTER_9V;
+	*current_ma = input_current_ma;
+	return 0;
 }
 
 static int hi6523_get_input_current_set(void)
@@ -4077,6 +4112,7 @@ struct charge_device_ops hi6523_ops = {
 	.rboost_buck_limit = hi6523_rboost_buck_limit,
 	.get_charge_current = hi6523_get_charge_current,
 	.get_iin_set = hi6523_get_input_current_set,
+	.get_fcp_input_limits = hi6523_get_fcp_input_limits,
 };
 
 struct  water_detect_ops hi6523_water_detect_ops = {
